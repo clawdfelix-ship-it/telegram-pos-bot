@@ -1,5 +1,6 @@
-# Config
-BOT_TOKEN = "8802570268:AAGHfmU9VTcHxtGscegGlgea44z1XsLrugc"
+import os
+
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 
 # Products
 PRODUCTS = {
@@ -16,6 +17,5 @@ PAYMENT_METHODS = {
 }
 
 # Storage path
-import os
-DATA_DIR = os.path.expanduser("~/.hermes/cron/output/pos_bot")
+DATA_DIR = os.environ.get("DATA_DIR", os.path.expanduser("~/.hermes/cron/output/pos_bot"))
 os.makedirs(DATA_DIR, exist_ok=True)
