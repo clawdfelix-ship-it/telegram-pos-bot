@@ -82,7 +82,9 @@ def ensure_order(ctx) -> Order:
 
 # ── Cancel helper ───────────────────────────────────────
 async def cancel_flow(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text="已取消。請選擇商品："):
-    ctx.user_data.clear()
+    # Only clear temp selection — preserve the order
+    ctx.user_data.pop("current_product", None)
+    ctx.user_data.pop("current_price", None)
     if update.message:
         await update.message.reply_text(text, reply_markup=main_menu_keyboard())
     elif update.callback_query:
@@ -212,6 +214,7 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             text=f"✅ 訂單完成！\n\n🧾 {order.order_id}\n💰 ${order.total}\n💳 {PAYMENT_METHODS.get(order.payment_method, order.payment_method)}",
             reply_markup=main_menu_keyboard(),
         )
+        # Clear everything after confirmed order
         ctx.user_data.clear()
         return SELECT_PRODUCT
 
@@ -274,6 +277,15 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def add_item_to_order(update: Update, ctx: ContextTypes.DEFAULT_TYPE, qty: int):
     pid = ctx.user_data.get("current_product")
     price = ctx.user_data.get("current_price")
+    # Guard against missing current_product (abnormal flow)
+    if not pid or pid not in PRODUCTS:
+        await (update.callback_query or update.message).edit_text(
+            "❌ 異常：未選擇商品。請重新選擇：",
+            reply_markup=main_menu_keyboard(),
+        )
+        ctx.user_data.pop("current_product", None)
+        ctx.user_data.pop("current_price", None)
+        return SELECT_PRODUCT
     p = PRODUCTS[pid]
     order = ensure_order(ctx)
 
@@ -299,7 +311,13 @@ async def add_item_to_order(update: Update, ctx: ContextTypes.DEFAULT_TYPE, qty:
 
 # ── Custom qty input ────────────────────────────────────
 async def qty_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    text = update.message.text.strip()
+    text = update.message.text.strip().lower()
+    # Handle cancel via text
+    if text == "cancel":
+        ctx.user_data.pop("current_product", None)
+        ctx.user_data.pop("current_price", None)
+        await update.message.reply_text("已取消。請選擇商品：", reply_markup=main_menu_keyboard())
+        return SELECT_PRODUCT
     if not text.isdigit() or int(text) <= 0:
         await update.message.reply_text("❌ 請輸入正整數：")
         return INPUT_QTY
@@ -319,6 +337,8 @@ async def note_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 # ── Main ────────────────────────────────────────────────
 def main():
+    if not BOT_TOKEN:
+        raise ValueError("BOT_TOKEN environment variable is not set")
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
@@ -327,20 +347,20 @@ def main():
     app.add_handler(CommandHandler("export", export_cmd))
     app.add_handler(CommandHandler("summary", summary_cmd))
 
-    # ConversationHandler — entry_point is prod_* button
-    # All states include cancel callback so user is never stuck
+    # ConversationHandler — entry_point is ANY button that starts a conversation
+    # Using MessageHandler to catch all callback_query buttons, filter in handler
     conv = ConversationHandler(
-        entry_points=[CallbackQueryHandler(button_handler, pattern=r"^prod_")],
+        entry_points=[CallbackQueryHandler(button_handler)],
         states={
             SELECT_PRODUCT: [
-                CallbackQueryHandler(button_handler, pattern=r"^(review|summary|export|delete_order|cancel|qty_)"),
+                CallbackQueryHandler(button_handler, pattern=r"^(prod_|review|summary|export|delete_order|cancel|qty_|del_)"),
             ],
             INPUT_QTY: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, qty_handler),
                 CallbackQueryHandler(button_handler, pattern=r"^cancel$"),
             ],
             PAYMENT: [
-                CallbackQueryHandler(button_handler),
+                CallbackQueryHandler(button_handler, pattern=r"^(pay_|add_note|pay_confirm|cancel|review)$"),
             ],
             NOTE: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, note_handler),
@@ -351,6 +371,7 @@ def main():
             CallbackQueryHandler(button_handler, pattern=r"^cancel$"),
             CommandHandler("cancel", cancel_cmd),
         ],
+        per_message=False,
     )
     app.add_handler(conv)
 
